@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "mappings": {
+    "opencode-go": {
+      "opus": "glm-5.4",
+      "sonnet": "minimax-m3",
+      "haiku": "claude-haiku-5-5",
+      "fable": "qwen3.8-max"
+    },
+    "opencode-console": {
+      "opus": "claude-opus-5-5",
+      "sonnet": "claude-sonnet-5-5",
+      "haiku": "claude-haiku-5-5",
+      "fable": "claude-fable-5-2"
+    },
+    "omniroute": {
+      "opus": "auto/claude-opus",
+      "sonnet": "auto/claude-sonnet",
+      "haiku": "auto/claude-haiku",
+      "fable": "auto/claude-opus"
+    }
+  }
+}

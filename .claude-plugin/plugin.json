@@ -1,0 +1,8 @@
+{
+  "name": "ccp",
+  "version": "0.2.0",
+  "description": "Gestiona proveedores de IA alternativos para Claude Code: catálogo, perfiles, mapeo de modelos, configuración segura de URL/token y smoke tests. Integraciones: OpenCode Go, OmniRoute.",
+  "author": { "name": "romel diaz" },
+  "license": "MIT",
+  "keywords": ["providers", "gateway", "opencode", "model-mapping", "anthropic"]
+}

@@ -1,0 +1,8 @@
+{
+  "name": "cc-providers",
+  "description": "Marketplace de plugins de proveedores de IA para Claude Code.",
+  "owner": { "name": "romel diaz" },
+  "plugins": [
+    { "name": "ccp", "source": "./", "description": "Catálogo, perfiles y configuración segura de proveedores de IA para Claude Code." }
+  ]
+}

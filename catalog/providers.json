@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "providers": [
+    {
+      "id": "opencode-go",
+      "label": "OpenCode Go",
+      "plan": "go",
+      "protocol": "anthropic",
+      "base_url": "https://opencode.ai/inference/go/anthropic",
+      "base_url_env": "OPENCODE_GO_BASE_URL",
+      "models_url": "https://opencode.ai/inference/go/v1/models",
+      "auth": { "type": "bearer", "env": ["OPENCODE_GO_API_KEY", "ANTHROPIC_AUTH_TOKEN"] },
+      "extra_headers": { "x-opencode-session": "{{session_id}}" },
+      "docs": "https://opencode.ai/docs/console/go"
+    },
+    {
+      "id": "opencode-console",
+      "label": "OpenCode Console (PAYG)",
+      "plan": "payg",
+      "protocol": "anthropic",
+      "base_url": "https://opencode.ai/inference/anthropic",
+      "base_url_env": "OPENCODE_BASE_URL",
+      "models_url": "https://opencode.ai/inference/v1/models",
+      "auth": { "type": "bearer", "env": ["OPENCODE_API_KEY", "ANTHROPIC_AUTH_TOKEN"] },
+      "docs": "https://opencode.ai/docs/console/harnesses/claude-code"
+    },
+    {
+      "id": "omniroute",
+      "label": "OmniRoute",
+      "plan": "self-hosted",
+      "protocol": "anthropic",
+      "base_url": "http://localhost:20128",
+      "base_url_env": "OMNIROUTE_BASE_URL",
+      "models_path": "/v1/models",
+      "auth": { "type": "bearer", "env": ["OMNIROUTE_API_KEY", "ANTHROPIC_AUTH_TOKEN"] },
+      "docs": "https://github.com/cheaper-inference/OmniRoute/blob/release/v3.8.56/docs/guides/CLAUDE-CODE-CONFIGURATION.md"
+    }
+  ]
+}

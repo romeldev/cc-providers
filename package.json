@@ -1,0 +1,16 @@
+{
+  "name": "cc-providers",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Claude Code plugin for AI provider profiles, model mapping and secure credentials",
+  "bin": {
+    "ccp": "scripts/ccp.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/",
+    "providers": "node scripts/providers.mjs",
+    "ccp": "node scripts/ccp.mjs"
+  },
+  "engines": { "node": ">=18" }
+}
