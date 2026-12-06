@@ -173,12 +173,20 @@ export async function fetchModels(provider, { refresh = false, env = process.env
   const token = resolveToken(provider, env);
   if (token) headers.authorization = `Bearer ${token.value}`;
 
-  let response;
-  try {
-    response = await fetch(modelsUrl, {
-      headers,
+  const doFetch = (requestHeaders) =>
+    fetch(modelsUrl, {
+      headers: requestHeaders,
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
+
+  let response;
+  try {
+    response = await doFetch(headers);
+    // Muchos catálogos de modelos son públicos. Si el token del entorno no es
+    // válido para este endpoint (401/403), reintenta sin Authorization.
+    if ((response.status === 401 || response.status === 403) && headers.authorization) {
+      response = await doFetch({ accept: "application/json" });
+    }
   } catch (err) {
     const reason =
       err && (err.name === "TimeoutError" || err.name === "AbortError")

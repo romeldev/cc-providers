@@ -5,10 +5,15 @@ import {
   ALIASES,
   credentialStatus,
   effectiveMapping,
+  loadBuiltinMappings,
   loadCatalog,
+  loadUserMappings,
   providerBaseUrl,
+  resetUserMapping,
+  saveUserMapping,
   validateBaseUrl,
 } from "./config.mjs";
+import { fetchModels, searchModels } from "./models.mjs";
 import {
   isSecureBackend,
   removeCredential,
@@ -45,6 +50,12 @@ const FOOTER_MAIN = "↑/↓ mover · Enter seleccionar · q salir";
 const FOOTER_SUB = "↑/↓ mover · Enter seleccionar · q volver";
 const HINT_INPUT = "Enter guardar · Esc cancelar";
 const HINT_INPUT_URL = "Enter guardar · Ctrl+D por defecto · Ctrl+A actual · Esc cancelar";
+const HINT_MAPPING = "Enter guardar · Ctrl+A actual · Ctrl+D integrado · Esc cancelar";
+const PICKER_WINDOW = 12;
+const PICKER_MANUAL = "«Escribir modelo manualmente…»";
+const PICKER_FOOTER =
+  "Escribir filtra · ↑/↓ · Enter · Ctrl+U limpiar · Ctrl+R refrescar · Esc";
+const PICKER_FALLBACK = "No se pudieron cargar los modelos; escribe el ID manualmente";
 const BACK_LABEL = "Volver";
 const CURSOR = "▌";
 const MASK_CHAR = "•";
@@ -173,12 +184,16 @@ export function renderProviders({ providers = [], selected = 0, width, color = f
   return `${lines.join("\n")}\n`;
 }
 
-/** Pantalla de mapeos (solo lectura). Añade `Volver` al final. */
+/**
+ * Pantalla de mapeos por proveedor. Enter abre la edición del mapeo; `Volver`
+ * es la última fila. Los proveedores con overrides de usuario se marcan con
+ * `*`.
+ */
 export function renderMappings({ providers = [], selected = 0, width, color = false } = {}) {
   const list = Array.isArray(providers) ? providers : [];
   const index = nextSelection(selected, 0, list.length + 1);
   const lines = [
-    paint(ANSI.bold, "Mapeos de modelos · solo lectura", color),
+    paint(ANSI.bold, "Mapeos de modelos", color),
     paint(ANSI.dim, rule(width), color),
     "",
   ];
@@ -190,15 +205,308 @@ export function renderMappings({ providers = [], selected = 0, width, color = fa
       provider.mapping && typeof provider.mapping === "object"
         ? provider.mapping
         : effectiveMapping(id);
+    const overrides =
+      provider.overrides && typeof provider.overrides === "object"
+        ? provider.overrides
+        : {};
+    const hasOverrides = Object.keys(overrides).length > 0;
     const pairs = ALIASES.map((alias) => `${alias}=${mapping[alias] || "-"}`).join(" ");
-    const head = `${i === index ? ">" : " "} ${label} (${id})`;
+    const mark = hasOverrides ? " *" : "";
+    const head = `${i === index ? ">" : " "} ${label} (${id})${mark}`;
     lines.push(blockLine(`${head}\n    ${pairs}`, i === index, color));
   });
 
   const backSelected = index === list.length;
   lines.push(menuLine(BACK_LABEL, backSelected, color));
+  lines.push("", paint(ANSI.dim, "* = override de usuario", color));
+  lines.push(paint(ANSI.dim, FOOTER_SUB, color));
+  return `${lines.join("\n")}\n`;
+}
+
+/** Acciones de la pantalla de un mapeo. El índice va tras los alias. */
+function mappingActionItems() {
+  return [
+    { id: "verify", label: "Verificar mapeo" },
+    { id: "reset", label: "Restaurar defaults" },
+    { id: "back", label: BACK_LABEL },
+  ];
+}
+
+function normalizedAliasMap(mapping) {
+  const out = {};
+  if (!mapping || typeof mapping !== "object" || Array.isArray(mapping)) return out;
+  for (const alias of ALIASES) {
+    const value = mapping[alias];
+    if (typeof value === "string" && value.trim()) out[alias] = value.trim();
+  }
+  return out;
+}
+
+/**
+ * Filas de un mapeo: un alias por fila con su modelo efectivo y su origen
+ * (`usuario`, `integrado` o `-`). Función pura respecto de la vista: lee los
+ * mapeos en cada llamada.
+ */
+export function mappingAliasRows(providerId) {
+  const id = String(providerId ?? "").trim();
+  const user = normalizedAliasMap(loadUserMappings()[id]);
+  const builtin = normalizedAliasMap(loadBuiltinMappings()[id]);
+  return ALIASES.map((alias) => {
+    if (user[alias]) return { alias, model: user[alias], origin: "usuario" };
+    if (builtin[alias]) return { alias, model: builtin[alias], origin: "integrado" };
+    return { alias, model: "-", origin: "-" };
+  });
+}
+
+/**
+ * Pantalla de edición de un mapeo. Muestra una fila por alias y después las
+ * acciones (`Verificar mapeo`, `Restaurar defaults`, `Volver`).
+ */
+export function renderMappingAliases({
+  provider,
+  aliases,
+  selected = 0,
+  width,
+  color = false,
+} = {}) {
+  const info = provider && typeof provider === "object" ? provider : {};
+  const id = info.id || "(sin id)";
+  const label = info.label || id;
+  const rows = Array.isArray(aliases) ? aliases : mappingAliasRows(id);
+  const actions = mappingActionItems();
+  const index = nextSelection(selected, 0, rows.length + actions.length);
+
+  const lines = [
+    paint(ANSI.bold, `Mapeo de ${label}`, color),
+    paint(ANSI.dim, rule(width), color),
+    "",
+  ];
+
+  rows.forEach((row, i) => {
+    const alias = String(row && row.alias ? row.alias : "-");
+    const model = String(row && row.model ? row.model : "-");
+    const origin = String(row && row.origin ? row.origin : "-");
+    const text = `${alias.padEnd(7)} ${model}  ${origin}`;
+    lines.push(menuLine(text, i === index, color));
+  });
+
+  actions.forEach((action, i) => {
+    lines.push(menuLine(action.label, rows.length + i === index, color));
+  });
+
   lines.push("", paint(ANSI.dim, FOOTER_SUB, color));
   return `${lines.join("\n")}\n`;
+}
+
+/** Filtra modelos por id o nombre (sin distinguir mayúsculas). */
+export function filterModels(models, filter) {
+  return searchModels(Array.isArray(models) ? models : [], filter);
+}
+
+/**
+ * Ventana visible de una lista. Mantiene la selección centrada cuando es
+ * posible y se desplaza en los extremos. Devuelve `{ start, end, items }`.
+ */
+export function windowSlice(items, selected, size = PICKER_WINDOW) {
+  const list = Array.isArray(items) ? items : [];
+  const count = Math.max(1, Math.floor(Number(size) || PICKER_WINDOW));
+  const sel = Math.min(
+    Math.max(Math.trunc(Number(selected) || 0), 0),
+    Math.max(0, list.length - 1)
+  );
+  if (list.length <= count) {
+    return { start: 0, end: list.length, items: list.slice() };
+  }
+  let start = sel - Math.floor(count / 2);
+  start = Math.max(0, Math.min(start, list.length - count));
+  return { start, end: start + count, items: list.slice(start, start + count) };
+}
+
+function displayLength(text) {
+  return Array.from(String(text ?? "")).length;
+}
+
+/** Rellena/trunca una celda a un ancho fijo de caracteres visibles. */
+function padCell(text, width) {
+  const chars = Array.from(String(text ?? ""));
+  if (chars.length > width) {
+    if (width <= 0) return "";
+    return `${chars.slice(0, width - 1).join("")}…`;
+  }
+  return `${chars.join("")}${" ".repeat(width - chars.length)}`;
+}
+
+function modelIdOf(model) {
+  if (typeof model === "string") return model;
+  return model && typeof model.id === "string" ? model.id : "";
+}
+
+/** Token compacto: 1000000 -> 1M, 384000 -> 384K, 8192 -> 8K. */
+function formatTokens(value) {
+  if (value === null || value === undefined || value === "") return "-";
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0) return "?";
+  if (number >= 1e6) return `${Math.round(number / 1e6)}M`;
+  if (number >= 1e3) return `${Math.round(number / 1e3)}K`;
+  return String(Math.round(number));
+}
+
+function formatContextOutput(model) {
+  if (!model || typeof model !== "object") return "-/-";
+  return `${formatTokens(model.context)}/${formatTokens(model.output)}`;
+}
+
+function toolsLabel(value) {
+  if (value === true) return "sí";
+  if (value === false) return "no";
+  return "?";
+}
+
+/**
+ * Selector de modelos del proveedor para un alias, en tabla de ancho fijo.
+ * La lista se filtra por `filter`, se muestra en una ventana de ~12 filas y
+ * termina con la fila manual «Escribir modelo manualmente…».
+ * Marcadores: `*` en el modelo actual del alias y `+` en el integrado.
+ */
+export function renderModelPicker({
+  provider,
+  alias,
+  models = [],
+  filter = "",
+  selected = 0,
+  currentModel,
+  builtinModel,
+  width,
+  color = false,
+  size = PICKER_WINDOW,
+} = {}) {
+  const info = provider && typeof provider === "object" ? provider : {};
+  const id = info.id || "(sin id)";
+  const label = info.label || id;
+  const list = Array.isArray(models) ? models : [];
+  const filtered = filterModels(list, filter);
+  const manualIndex = filtered.length;
+  const index = nextSelection(selected, 0, manualIndex + 1);
+  const modelIndex = filtered.length > 0 ? Math.min(index, filtered.length - 1) : 0;
+  const window = windowSlice(filtered, modelIndex, size);
+
+  // Anchos calculados sobre la lista completa para que el filtrado no mueva
+  // las columnas. Los IDs largos se truncan solo al dibujar.
+  const maxId = list.reduce(
+    (max, model) => Math.max(max, displayLength(modelIdOf(model))),
+    6
+  );
+  const idWidth = Math.min(38, Math.max(24, maxId));
+  const maxCtx = list.reduce(
+    (max, model) => Math.max(max, displayLength(formatContextOutput(model))),
+    7
+  );
+  const ctxWidth = Math.min(12, Math.max(7, maxCtx));
+  const toolsWidth = 5;
+
+  const tableHeader = `${" "}  ${"M"}  ${padCell("MODELO", idWidth)}  ${padCell(
+    "CTX/OUT",
+    ctxWidth
+  )}  ${padCell("TOOLS", toolsWidth)}`;
+  const rowText = (rowSelected, mark, modelId, ctxOut, tools) =>
+    `${rowSelected ? ">" : " "}  ${mark || " "}  ${padCell(
+      modelId,
+      idWidth
+    )}  ${padCell(ctxOut, ctxWidth)}  ${padCell(tools, toolsWidth)}`;
+
+  const status =
+    filtered.length > 0
+      ? `${filtered.length} modelos · ${window.start + 1}–${window.end} de ${filtered.length}`
+      : "0 modelos";
+  const filterLine = `Filtro: ${filter ? filter : "(todos)"}`;
+
+  const lines = [
+    paint(ANSI.bold, `Modelos de ${label} · ${alias || "-"}`, color),
+    filterLine,
+    paint(ANSI.dim, status, color),
+    paint(ANSI.dim, rule(width), color),
+    paint(ANSI.dim, tableHeader, color),
+  ];
+
+  if (filtered.length === 0) {
+    lines.push(filter ? `Sin resultados para "${filter}"` : "Sin modelos");
+  } else {
+    window.items.forEach((model, i) => {
+      const absolute = window.start + i;
+      const modelId = modelIdOf(model);
+      if (!modelId) return;
+      const current = currentModel && modelId === currentModel;
+      const builtin = builtinModel && modelId === builtinModel;
+      const mark = current ? "*" : builtin ? "+" : " ";
+      lines.push(
+        blockLine(
+          rowText(
+            absolute === index,
+            mark,
+            modelId,
+            formatContextOutput(model),
+            toolsLabel(model && typeof model === "object" ? model.tools : undefined)
+          ),
+          absolute === index,
+          color
+        )
+      );
+    });
+  }
+
+  const manualRow = `${index === manualIndex ? ">" : " "}  ${" "}  ${PICKER_MANUAL}`;
+  lines.push(blockLine(manualRow, index === manualIndex, color));
+  lines.push(paint(ANSI.dim, rule(width), color));
+  lines.push(paint(ANSI.dim, PICKER_FOOTER, color));
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Compara un mapeo con el listado remoto de modelos.
+ * Devuelve { total, checked, missing, ok }; `missing` es una lista de
+ * `{ alias, model }`. No lanza: acepta modelos como strings u objetos con id.
+ */
+export function evaluateMapping(models, mapping) {
+  const list = Array.isArray(models) ? models : [];
+  const ids = new Set();
+  for (const model of list) {
+    const id = typeof model === "string" ? model : model && model.id;
+    if (typeof id === "string" && id.trim()) ids.add(id.trim());
+  }
+  const entries = ALIASES.map((alias) => [
+    alias,
+    mapping && typeof mapping[alias] === "string" ? mapping[alias].trim() : "",
+  ]).filter(([, model]) => model);
+  const missing = entries
+    .filter(([, model]) => !ids.has(model))
+    .map(([alias, model]) => ({ alias, model }));
+  return {
+    total: list.length,
+    checked: entries.length,
+    missing,
+    ok: missing.length === 0,
+  };
+}
+
+/**
+ * Guarda un override de usuario para un alias. Valida el modelo (no vacío, sin
+ * espacios) y delega en `saveUserMapping`, que conoce los alias válidos.
+ */
+export function saveMappingAlias(providerId, alias, model, { env = process.env } = {}) {
+  const value = typeof model === "string" ? model.trim() : "";
+  if (!value) {
+    throw new Error("El modelo no puede estar vacío.");
+  }
+  if (/\s/.test(value)) {
+    throw new Error(`El modelo no puede contener espacios: "${value}".`);
+  }
+  saveUserMapping(providerId, { [alias]: value });
+  return { providerId: String(providerId ?? "").trim(), alias, model: value, origin: "usuario" };
+}
+
+/** Restaura los mapeos integrados de un proveedor (borra sus overrides). */
+export function resetMappings(providerId) {
+  return resetUserMapping(providerId);
 }
 
 /**
@@ -272,6 +580,10 @@ export function renderTextInput({
   error,
   defaultValue,
   currentValue,
+  defaultLabel = "Por defecto",
+  currentLabel = "Actual",
+  currentSuffix,
+  infoLines,
   hint,
   width,
   color = false,
@@ -284,8 +596,12 @@ export function renderTextInput({
   const hasCurrent = currentValue !== undefined && currentValue !== null;
   const defaultText = hasDefault ? String(defaultValue) || "(sin URL)" : "";
   const currentText = hasCurrent ? String(currentValue) || "(sin URL)" : "";
+  const info = Array.isArray(infoLines) ? infoLines : [];
   let marker = "";
-  if (hasDefault && hasCurrent && String(currentValue).trim()) {
+  if (currentSuffix !== undefined && currentSuffix !== null) {
+    // Sufijo explícito (por ejemplo `(usuario)` en el mapeo).
+    marker = String(currentSuffix);
+  } else if (hasDefault && hasCurrent && String(currentValue).trim()) {
     marker = sameEndpoint(currentValue, defaultValue)
       ? " (por defecto)"
       : " (personalizada)";
@@ -296,9 +612,10 @@ export function renderTextInput({
     paint(ANSI.dim, rule(width), color),
     "",
   ];
-  if (hasDefault) lines.push(`Por defecto: ${defaultText}`);
-  if (hasCurrent) lines.push(`Actual: ${currentText}${marker}`);
-  if (hasDefault || hasCurrent) lines.push("");
+  for (const line of info) lines.push(String(line));
+  if (hasDefault) lines.push(`${defaultLabel}: ${defaultText}`);
+  if (hasCurrent) lines.push(`${currentLabel}: ${currentText}${marker}`);
+  if (info.length > 0 || hasDefault || hasCurrent) lines.push("");
   lines.push(`> ${buffer}`);
   lines.push(paint(ANSI.dim, hint || (hasDefault ? HINT_INPUT_URL : HINT_INPUT), color));
   if (error) {
@@ -342,6 +659,26 @@ export function renderConfirmRemove({ provider, selected = 0, width, color = fal
     paint(ANSI.dim, rule(width), color),
     "",
     `¿Eliminar la credencial de ${id}?`,
+    "",
+  ];
+  options.forEach((option, i) => {
+    lines.push(menuLine(option, i === index, color));
+  });
+  lines.push("", paint(ANSI.dim, "↑/↓ mover · Enter confirmar · Esc cancelar", color));
+  return `${lines.join("\n")}\n`;
+}
+
+/** Confirmación de restauración de los mapeos integrados de un proveedor. */
+function renderConfirmResetMapping({ provider, selected = 0, width, color = false } = {}) {
+  const info = provider && typeof provider === "object" ? provider : {};
+  const id = info.id || "(sin id)";
+  const options = ["Restaurar", "Cancelar"];
+  const index = nextSelection(selected, 0, options.length);
+  const lines = [
+    paint(ANSI.bold, "Restaurar mapeos", color),
+    paint(ANSI.dim, rule(width), color),
+    "",
+    `¿Restaurar los mapeos integrados de ${id}?`,
     "",
   ];
   options.forEach((option, i) => {
@@ -406,13 +743,24 @@ function buildProviderViews(env) {
   });
 }
 
-/** Versión con mapeo efectivo ya resuelto (evita releer archivos al dibujar). */
+/**
+ * Versión con mapeo efectivo, overrides de usuario y valores integrados ya
+ * resueltos (se reconstruye tras guardar o restaurar un mapeo).
+ */
 function buildMappingViews() {
-  return loadCatalog().map((provider) => ({
-    id: provider.id,
-    label: provider.label,
-    mapping: effectiveMapping(provider.id),
-  }));
+  const userMappings = loadUserMappings();
+  const builtinMappings = loadBuiltinMappings();
+  return loadCatalog().map((provider) => {
+    const overrides = normalizedAliasMap(userMappings[provider.id]);
+    const builtin = normalizedAliasMap(builtinMappings[provider.id]);
+    return {
+      id: provider.id,
+      label: provider.label,
+      mapping: { ...builtin, ...overrides },
+      overrides,
+      builtin,
+    };
+  });
 }
 
 function backendFor(meta, env) {
@@ -498,7 +846,7 @@ export async function runSetupTui({
 
   const catalogProviders = loadCatalog();
   let providers = buildProviderViews(env);
-  const mappingProviders = buildMappingViews();
+  let mappingProviders = buildMappingViews();
 
   const width = typeof output.columns === "number" && output.columns > 0 ? output.columns : 80;
   const color = env ? env.NO_COLOR === undefined : process.env.NO_COLOR === undefined;
@@ -508,12 +856,23 @@ export async function runSetupTui({
   let subSelected = 0;
   let actionSelected = 0;
   let actionProviderId = null;
+  let mappingProviderId = null;
+  let mappingSelected = 0;
+  let mappingAlias = null;
+  let mappingBuiltin = "";
+  let mappingCurrent = "-";
+  let mappingOrigin = "-";
+  let mappingModels = [];
+  let mappingFilter = "";
+  let mappingPickSelected = 0;
+  let mappingNotice = "";
   let inputBuffer = "";
   let inputError = "";
   let inputDefault = "";
   let inputCurrent = "";
   let messageTitle = "";
   let messageLines = [];
+  let messageReturn = "provider-actions";
   let busyTitle = "";
   let busyMessage = "";
   let confirmSelected = 0;
@@ -538,8 +897,20 @@ export async function runSetupTui({
     return catalogProviders.find((provider) => provider.id === actionProviderId) || null;
   }
 
+  function currentMappingView() {
+    return mappingProviders.find((provider) => provider.id === mappingProviderId) || null;
+  }
+
+  function currentMappingRawProvider() {
+    return catalogProviders.find((provider) => provider.id === mappingProviderId) || null;
+  }
+
   function isTextInput() {
-    return screen === "input-url" || screen === "input-token";
+    return (
+      screen === "input-url" ||
+      screen === "input-token" ||
+      screen === "input-mapping"
+    );
   }
 
   function draw() {
@@ -551,6 +922,48 @@ export async function runSetupTui({
       text = renderMappings({
         providers: mappingProviders,
         selected: subSelected,
+        width,
+        color,
+      });
+    } else if (screen === "mapping-aliases") {
+      const provider = currentMappingView() || { id: mappingProviderId };
+      text = renderMappingAliases({
+        provider,
+        aliases: mappingAliasRows(mappingProviderId),
+        selected: mappingSelected,
+        width,
+        color,
+      });
+    } else if (screen === "input-mapping") {
+      const provider = currentMappingView() || { id: mappingProviderId };
+      text = renderTextInput({
+        title: `Modelo para ${mappingAlias}`,
+        value: inputBuffer,
+        hidden: false,
+        cursor: true,
+        error: inputError,
+        defaultValue: mappingBuiltin || "-",
+        currentValue: mappingCurrent,
+        defaultLabel: "Integrado",
+        currentSuffix: ` (${mappingOrigin})`,
+        infoLines: [
+          ...(mappingNotice ? [`Aviso: ${mappingNotice}`] : []),
+          `Proveedor: ${provider.label || provider.id || mappingProviderId}`,
+        ],
+        hint: HINT_MAPPING,
+        width,
+        color,
+      });
+    } else if (screen === "pick-mapping") {
+      const provider = currentMappingView() || { id: mappingProviderId };
+      text = renderModelPicker({
+        provider,
+        alias: mappingAlias,
+        models: mappingModels,
+        filter: mappingFilter,
+        selected: mappingPickSelected,
+        currentModel: mappingCurrent,
+        builtinModel: mappingBuiltin,
         width,
         color,
       });
@@ -591,6 +1004,13 @@ export async function runSetupTui({
     } else if (screen === "confirm-remove") {
       text = renderConfirmRemove({
         provider: currentProviderView() || { id: actionProviderId },
+        selected: confirmSelected,
+        width,
+        color,
+      });
+    } else if (screen === "confirm-reset-mapping") {
+      text = renderConfirmResetMapping({
+        provider: currentMappingView() || { id: mappingProviderId },
         selected: confirmSelected,
         width,
         color,
@@ -636,9 +1056,10 @@ export async function runSetupTui({
     resolveRun();
   }
 
-  function showMessage(title, lines) {
+  function showMessage(title, lines, returnScreen = "provider-actions") {
     messageTitle = title;
     messageLines = Array.isArray(lines) ? lines : [String(lines)];
+    messageReturn = returnScreen;
     screen = "message";
     draw();
   }
@@ -656,6 +1077,234 @@ export async function runSetupTui({
     actionSelected = 0;
     screen = "provider-actions";
     draw();
+  }
+
+  function openMappingAliases(id) {
+    mappingProviderId = id;
+    mappingSelected = 0;
+    screen = "mapping-aliases";
+    draw();
+  }
+
+  function mappingProviderLabel() {
+    const view = currentMappingView();
+    return (view && (view.label || view.id)) || mappingProviderId || "(sin id)";
+  }
+
+  /** Resuelve el contexto del alias (integrado/actual/origen) para editarlo. */
+  function setMappingContext(alias) {
+    const provider = currentMappingView();
+    const overrides =
+      provider && provider.overrides && typeof provider.overrides === "object"
+        ? provider.overrides
+        : {};
+    const builtinMap =
+      provider && provider.builtin && typeof provider.builtin === "object"
+        ? provider.builtin
+        : {};
+    const mapping =
+      provider && provider.mapping && typeof provider.mapping === "object"
+        ? provider.mapping
+        : {};
+    const builtin = typeof builtinMap[alias] === "string" ? builtinMap[alias] : "";
+    const effective = typeof mapping[alias] === "string" ? mapping[alias] : "";
+    mappingAlias = alias;
+    mappingBuiltin = builtin;
+    mappingCurrent = effective || "-";
+    mappingOrigin = overrides[alias] ? "usuario" : builtin ? "integrado" : "-";
+  }
+
+  function startMappingInput(alias, notice = "") {
+    setMappingContext(alias);
+    mappingNotice = notice || "";
+    // Entrada limpia: los valores actual e integrado se muestran arriba.
+    inputBuffer = "";
+    inputError = "";
+    screen = "input-mapping";
+    draw();
+  }
+
+  async function startMappingPicker(alias) {
+    if (done) return;
+    setMappingContext(alias);
+    mappingNotice = "";
+    mappingModels = [];
+    mappingFilter = "";
+    mappingPickSelected = 0;
+    busyTitle = "Modelos del proveedor";
+    busyMessage = `Cargando modelos de ${mappingProviderLabel()}…`;
+    inputError = "";
+    screen = "busy";
+    draw();
+
+    const provider = currentMappingRawProvider();
+    try {
+      if (!provider) throw new Error(`No se encontró el proveedor "${mappingProviderId}".`);
+      const result = await fetchModels(provider, { refresh: false, env });
+      if (done) return;
+      const models = Array.isArray(result.models) ? result.models : [];
+      if (models.length === 0) {
+        startMappingInput(alias, PICKER_FALLBACK);
+        return;
+      }
+      mappingModels = models;
+      const index = models.findIndex((model) => model && model.id === mappingCurrent);
+      mappingPickSelected = index >= 0 ? index : 0;
+      screen = "pick-mapping";
+      draw();
+    } catch {
+      if (done) return;
+      startMappingInput(alias, PICKER_FALLBACK);
+    }
+  }
+
+  async function startMappingRefresh() {
+    if (done) return;
+    const provider = currentMappingRawProvider();
+    const before = filterModels(mappingModels, mappingFilter);
+    const wasManual = mappingPickSelected >= before.length;
+    const selectedId =
+      !wasManual && before[mappingPickSelected] ? before[mappingPickSelected].id : "";
+    busyTitle = "Modelos del proveedor";
+    busyMessage = `Actualizando modelos de ${mappingProviderLabel()}…`;
+    screen = "busy";
+    draw();
+
+    try {
+      if (!provider) throw new Error(`No se encontró el proveedor "${mappingProviderId}".`);
+      const result = await fetchModels(provider, { refresh: true, env });
+      if (done) return;
+      const models = Array.isArray(result.models) ? result.models : [];
+      if (models.length === 0) throw new Error("El proveedor no devolvió modelos.");
+      mappingModels = models;
+      const after = filterModels(models, mappingFilter);
+      if (wasManual) {
+        mappingPickSelected = after.length;
+      } else {
+        const index = selectedId
+          ? after.findIndex((model) => model && model.id === selectedId)
+          : -1;
+        mappingPickSelected = index >= 0 ? index : 0;
+      }
+      screen = "pick-mapping";
+      draw();
+    } catch (err) {
+      if (done) return;
+      showMessage(
+        "No se pudieron actualizar los modelos",
+        [errorText(err), "Se mantiene la lista anterior."],
+        "pick-mapping"
+      );
+    }
+  }
+
+  function savePickedMapping(modelId) {
+    try {
+      saveMappingAlias(mappingProviderId, mappingAlias, modelId, { env });
+      mappingProviders = buildMappingViews();
+      inputBuffer = "";
+      inputError = "";
+      showMessage(
+        "Mapeo guardado",
+        [`Alias: ${mappingAlias}`, `Modelo: ${modelId}`, "Origen: usuario"],
+        "mapping-aliases"
+      );
+    } catch (err) {
+      showMessage("Error", [errorText(err)], "pick-mapping");
+    }
+  }
+
+  function submitMappingAlias() {
+    const model = inputBuffer.trim();
+    if (!model) {
+      // Enter en vacío cancela; se gestiona en el manejador de teclas.
+      return;
+    }
+    try {
+      saveMappingAlias(mappingProviderId, mappingAlias, model, { env });
+      mappingProviders = buildMappingViews();
+      inputBuffer = "";
+      inputError = "";
+      showMessage(
+        "Mapeo guardado",
+        [`Alias: ${mappingAlias}`, `Modelo: ${model}`, "Origen: usuario"],
+        "mapping-aliases"
+      );
+    } catch (err) {
+      // Se mantiene el buffer para reintentar.
+      inputError = errorText(err);
+      draw();
+    }
+  }
+
+  async function startMappingVerify() {
+    if (done) return;
+    const id = mappingProviderId;
+    const provider = currentMappingRawProvider();
+    busyTitle = "Verificar mapeo";
+    busyMessage = "Verificando mapeo…";
+    inputError = "";
+    screen = "busy";
+    draw();
+
+    let result;
+    try {
+      if (!provider) throw new Error(`No se encontró el proveedor "${id}".`);
+      result = await fetchModels(provider, { refresh: false, env });
+    } catch (err) {
+      if (done) return;
+      showMessage(
+        "Verificación de mapeo",
+        [
+          `Error: ${errorText(err)}`,
+          "Revisa el endpoint y el token del proveedor.",
+        ],
+        "mapping-aliases"
+      );
+      return;
+    }
+    if (done) return;
+
+    const evaluation = evaluateMapping(result.models, effectiveMapping(id));
+    const lines = [`Verificación: ${evaluation.total} modelos`];
+    if (evaluation.ok) {
+      lines.push("OK: todos los alias existen");
+    } else {
+      lines.push(
+        `Faltan: ${evaluation.missing
+          .map((entry) => `${entry.alias}=${entry.model}`)
+          .join(", ")}`
+      );
+    }
+    lines.push("Nota: el proveedor puede aceptar un ID que no aparezca en el listado.");
+    showMessage("Verificación de mapeo", lines, "mapping-aliases");
+  }
+
+  function resetMapping() {
+    const id = mappingProviderId;
+    try {
+      const removed = resetMappings(id);
+      mappingProviders = buildMappingViews();
+      if (removed) {
+        showMessage(
+          "Mapeos restaurados",
+          [`Se restauraron los mapeos integrados de ${id}.`],
+          "mapping-aliases"
+        );
+      } else {
+        showMessage(
+          "Sin overrides",
+          [`${id} no tenía overrides de usuario.`],
+          "mapping-aliases"
+        );
+      }
+    } catch (err) {
+      showMessage(
+        "Error",
+        ["No se pudieron restaurar los mapeos.", errorText(err)],
+        "mapping-aliases"
+      );
+    }
   }
 
   function startUrlInput() {
@@ -870,9 +1519,124 @@ export async function runSetupTui({
         draw();
         return;
       }
-      if (key === "enter" && subSelected === currentLength() - 1) {
-        screen = "main";
+      if (key === "enter") {
+        if (subSelected >= mappingProviders.length) {
+          screen = "main";
+          draw();
+          return;
+        }
+        const provider = mappingProviders[subSelected];
+        if (provider) openMappingAliases(provider.id);
+      }
+      return;
+    }
+
+    if (screen === "mapping-aliases") {
+      const aliases = mappingAliasRows(mappingProviderId);
+      const actions = mappingActionItems();
+      if (key === "q" || key === "escape") {
+        screen = "mappings";
         draw();
+        return;
+      }
+      if (key === "up" || key === "down") {
+        mappingSelected = nextSelection(
+          mappingSelected,
+          key === "up" ? -1 : 1,
+          aliases.length + actions.length
+        );
+        draw();
+        return;
+      }
+      if (key === "enter") {
+        if (mappingSelected < aliases.length) {
+          const row = aliases[mappingSelected];
+          if (row) startMappingPicker(row.alias);
+          return;
+        }
+        const action = actions[mappingSelected - aliases.length];
+        if (!action) return;
+        if (action.id === "verify") {
+          startMappingVerify();
+        } else if (action.id === "reset") {
+          confirmSelected = 0;
+          screen = "confirm-reset-mapping";
+          draw();
+        } else if (action.id === "back") {
+          screen = "mappings";
+          draw();
+        }
+      }
+      return;
+    }
+
+    if (screen === "pick-mapping") {
+      const list = filterModels(mappingModels, mappingFilter);
+      const total = list.length + 1; // + fila manual
+      if (key === "escape") {
+        screen = "mapping-aliases";
+        draw();
+        return;
+      }
+      if (key === "up" || key === "down") {
+        mappingPickSelected = nextSelection(
+          mappingPickSelected,
+          key === "up" ? -1 : 1,
+          total
+        );
+        draw();
+        return;
+      }
+      if (key === "ctrl-p" || key === "ctrl-n") {
+        mappingPickSelected = nextSelection(
+          mappingPickSelected,
+          key === "ctrl-p" ? -1 : 1,
+          total
+        );
+        draw();
+        return;
+      }
+      if (key === "backspace") {
+        const next = applyTextKey(mappingFilter, "backspace");
+        if (next !== mappingFilter) {
+          mappingFilter = next;
+          mappingPickSelected = 0;
+          draw();
+        }
+        return;
+      }
+      if (key === "clear") {
+        if (mappingFilter) {
+          mappingFilter = "";
+          mappingPickSelected = 0;
+          draw();
+        }
+        return;
+      }
+      if (key === "ctrl-r") {
+        startMappingRefresh();
+        return;
+      }
+      if (key === "enter") {
+        if (mappingPickSelected < list.length) {
+          const model = list[mappingPickSelected];
+          if (model && typeof model.id === "string" && model.id) {
+            savePickedMapping(model.id);
+          }
+        } else {
+          // Fila manual: última de la lista.
+          startMappingInput(mappingAlias);
+        }
+        return;
+      }
+      if (typeof key === "string" && key.length === 1) {
+        // Todas las letras (q, j, k, m, r...) van al filtro.
+        const next = applyTextKey(mappingFilter, key);
+        if (next !== mappingFilter) {
+          mappingFilter = next;
+          mappingPickSelected = 0;
+          draw();
+        }
       }
       return;
     }
@@ -908,23 +1672,26 @@ export async function runSetupTui({
     }
 
     if (isTextInput()) {
+      const cancelScreen =
+        screen === "input-mapping" ? "mapping-aliases" : "provider-actions";
       if (key === "escape") {
         inputBuffer = "";
         inputError = "";
-        screen = "provider-actions";
+        screen = cancelScreen;
         draw();
         return;
       }
       if (key === "enter") {
-        if (screen === "input-url" && !inputBuffer.trim()) {
+        if (!inputBuffer.trim()) {
           // Enter con la entrada vacía: cancelar sin cambiar nada.
           inputBuffer = "";
           inputError = "";
-          screen = "provider-actions";
+          screen = cancelScreen;
           draw();
           return;
         }
-        if (screen === "input-url") submitUrl();
+        if (screen === "input-mapping") submitMappingAlias();
+        else if (screen === "input-url") submitUrl();
         else submitToken();
         return;
       }
@@ -938,6 +1705,20 @@ export async function runSetupTui({
       if (screen === "input-url" && key === "ctrl-a") {
         // Rellena el buffer con la URL efectiva actual, sin guardar.
         inputBuffer = inputCurrent;
+        inputError = "";
+        draw();
+        return;
+      }
+      if (screen === "input-mapping" && key === "ctrl-d") {
+        // Rellena el buffer con el modelo integrado, sin guardar.
+        inputBuffer = mappingBuiltin || "";
+        inputError = "";
+        draw();
+        return;
+      }
+      if (screen === "input-mapping" && key === "ctrl-a") {
+        // Rellena el buffer con el modelo efectivo actual, sin guardar.
+        inputBuffer = mappingCurrent === "-" ? "" : mappingCurrent;
         inputError = "";
         draw();
         return;
@@ -958,8 +1739,29 @@ export async function runSetupTui({
 
     if (screen === "message") {
       if (key === "enter" || key === "q" || key === "escape") {
-        screen = "provider-actions";
+        screen = messageReturn;
         draw();
+      }
+      return;
+    }
+
+    if (screen === "confirm-reset-mapping") {
+      if (key === "q" || key === "escape") {
+        screen = "mapping-aliases";
+        draw();
+        return;
+      }
+      if (key === "up" || key === "down") {
+        confirmSelected = nextSelection(confirmSelected, key === "up" ? -1 : 1, 2);
+        draw();
+        return;
+      }
+      if (key === "enter") {
+        if (confirmSelected === 0) resetMapping();
+        else {
+          screen = "mapping-aliases";
+          draw();
+        }
       }
       return;
     }
@@ -1041,8 +1843,17 @@ export async function runSetupTui({
         handleKey("enter");
       } else if (char === "\x15") {
         handleKey("clear");
+      } else if (char === "\x12") {
+        handleKey("ctrl-r");
+      } else if (char === "\x0e") {
+        handleKey("ctrl-n");
+      } else if (char === "\x10") {
+        handleKey("ctrl-p");
       } else if (char === "\x7f" || char === "\x08") {
         handleKey("backspace");
+      } else if (screen === "pick-mapping") {
+        // En el selector todas las letras van al filtro (incluidas q/j/k/m).
+        if (code >= 0x20 && code !== 0x7f) handleKey(char);
       } else if (isTextInput()) {
         // En las entradas de texto cualquier imprimible se añade al buffer
         // (incluidas q/k/j); los controles restantes se ignoran.

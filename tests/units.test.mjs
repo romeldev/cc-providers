@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +19,7 @@ import {
   providerModelsUrl,
 } from "../scripts/lib/config.mjs";
 import { table, redact, formatMs, colors } from "../scripts/lib/format.mjs";
-import { normalizeModels, searchModels } from "../scripts/lib/models.mjs";
+import { normalizeModels, searchModels, fetchModels } from "../scripts/lib/models.mjs";
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(TEST_DIR, "..");
@@ -224,6 +225,45 @@ test("normalizeModels tolera formas desconocidas y normaliza OpenCode", () => {
 
   const [toolsArray] = normalizeModels({ models: [{ id: "x", tools: [] }] });
   assert.equal(toolsArray.tools, false);
+});
+
+test("fetchModels reintenta sin Authorization si el catálogo público responde 401", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ccp-models-"));
+  const previous = process.env.CCP_HOME;
+  process.env.CCP_HOME = dir;
+
+  const server = http.createServer((req, res) => {
+    if (req.headers.authorization) {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Invalid credential" }));
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ data: [{ id: "m1", name: "Model 1" }] }));
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const provider = {
+    id: "test-public",
+    base_url: "http://127.0.0.1",
+    models_url: `http://127.0.0.1:${port}/v1/models`,
+    auth: { type: "bearer", env: "TEST_KEY" },
+  };
+
+  try {
+    const result = await fetchModels(provider, {
+      refresh: true,
+      env: { TEST_KEY: "bogus-token" },
+    });
+    assert.equal(result.models.length, 1);
+    assert.equal(result.models[0].id, "m1");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    if (previous === undefined) delete process.env.CCP_HOME;
+    else process.env.CCP_HOME = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("profileFor incluye base URL y mapeo, nunca tokens", () => {

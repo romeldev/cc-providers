@@ -242,8 +242,42 @@ Salir
   - `Eliminar credencial`: pide confirmación (`Eliminar`/`Cancelar`) y borra la
     URL y el token guardados del proveedor.
   - `Volver`: regresa a la lista de proveedores.
-- **Mappings** (solo lectura): muestra el mapeo efectivo de cada proveedor como
-  `opus=... sonnet=... haiku=... fable=...`.
+- **Mappings** (editable): lista el mapeo efectivo de cada proveedor como
+  `opus=... sonnet=... haiku=... fable=...`; los proveedores con overrides de
+  usuario llevan `*`. `Enter` abre el mapeo del proveedor. Ahí cada alias
+  (`opus`, `sonnet`, `haiku`, `fable`) muestra `alias · modelo · origen`, donde
+  el origen es `usuario` (override guardado), `integrado` (catálogo) o `-` (sin
+  mapeo). Después de los alias están las acciones `Verificar mapeo`,
+  `Restaurar defaults` y `Volver`.
+  - `Enter` sobre un alias carga el listado remoto (caché de 1 h) y abre un
+    **selector de modelos** (`Modelos de <proveedor> · <alias>`). Se filtra
+    escribiendo (id o nombre, sin distinguir mayúsculas); `Backspace` borra y
+    `Ctrl+U` limpia. `↑`/`↓` (o `Ctrl+N`/`Ctrl+P`) mueven la selección con wrap;
+    `Enter` guarda el modelo elegido. `*` marca el modelo actual del alias y `+`
+    el integrado; la tabla alinea id, contexto/salida en formato compacto
+    (`1M/384K`) y tools si el listado los publica. `Ctrl+R` refresca el listado conservando filtro y selección;
+    `Esc` cancela. Todas las letras (`q`, `j`, `k`, `m`, `r`…) van al filtro:
+    solo las flechas navegan. La última fila, «Escribir modelo manualmente…»,
+    abre la entrada manual.
+  - Entrada manual (`Modelo para <alias>`) con `Proveedor`, `Integrado` y
+    `Actual` (con su origen). El buffer empieza **vacío**; `Ctrl+A` rellena el
+    modelo efectivo actual y `Ctrl+D` el integrado (solo rellenan, no guardan).
+    `Enter` valida (no vacío, sin espacios) y guarda; `Enter` en vacío o `Esc`
+    cancela. Es también el fallback si el proveedor no tiene
+    `models_url`/`models_path`, falla la red o el listado viene vacío, con el
+    aviso `No se pudieron cargar los modelos; escribe el ID manualmente`.
+    El resultado se escribe en `~/.claude/providers/mappings.json` (o
+    `CCP_HOME`) y se muestra `Mapeo guardado`.
+  - `Verificar mapeo` consulta el listado remoto (caché de 1 h) y compara los
+    alias con los IDs devueltos: `OK: todos los alias existen` o
+    `Faltan: alias=modelo, ...`. No es un fallo definitivo: el proveedor puede
+    aceptar un ID que no aparezca en el listado.
+  - `Restaurar defaults` pide confirmación (`Restaurar`/`Cancelar`) y borra los
+    overrides de usuario del proveedor, volviendo a los mapeos integrados.
+  - Los cambios aplican a las **sesiones futuras** y a los siguientes arranques
+    de `ccp`, que lee el mapeo efectivo en cada ejecución. Los perfiles de
+    `claude --settings` fijan el mapeo al generarse: vuelve a ejecutar
+    `providers use <id>` para actualizarlos.
 - **Salir**: cierra la TUI.
 
 Los tokens se guardan en el backend del sistema: **macOS Keychain**,
@@ -255,10 +289,13 @@ solo muestran el backend usado.
 Navegación: `↑`/`↓` (o `k`/`j`) para moverse y `Enter` para seleccionar. En el
 menú principal, `q`, `Esc` o `Ctrl+C` cierran. En Providers y Mappings, `q`,
 `Esc` o `Volver` regresan al menú principal. En las acciones de un proveedor,
-`q`/`Esc` regresan a Providers; en las entradas de URL/token, `Esc` cancela; en
-la confirmación de borrado, `Esc` cancela. En los mensajes de resultado,
-`Enter` vuelve a las acciones del proveedor. `Ctrl+C` restaura la terminal y
-sale siempre.
+`q`/`Esc` regresan a Providers; en el mapeo de un proveedor, `q`/`Esc` regresan
+a Mappings; en el selector de modelos, `Esc` cancela y `Ctrl+R` refresca; en las
+entradas de URL/token/mapeo manual, `Esc` cancela; en las confirmaciones de
+borrado y de restauración, `Esc` cancela. Los mensajes de resultado vuelven con
+`Enter`/`q`/`Esc` a la pantalla desde la que se lanzaron (acciones del
+proveedor, mapeo del proveedor o selector de modelos). `Ctrl+C` restaura la
+terminal y sale siempre.
 
 La TUI **requiere una terminal interactiva**. Si se ejecuta con stdin/stdout
 redirigidos, no entra en raw mode: imprime las alternativas del CLI
@@ -269,7 +306,7 @@ Comparación de vías de configuración:
 
 | Vía | Dónde | Coste | Estado |
 |---|---|---|---|
-| `ccp setup` | Terminal | 0 tokens (Node puro) | TUI completa: URL/token, test y borrado; Mappings solo lectura |
+| `ccp setup` | Terminal | 0 tokens (Node puro) | TUI completa: URL/token, test, borrado y mapeos con selector de modelos y verificación |
 | `/ccp:config` | Dentro de Claude Code | Guiado por el modelo (consume tokens) | Menú completo con acciones |
 
 Al salir se restaura el modo de la terminal y el buffer alternativo, incluso si
@@ -643,6 +680,11 @@ Cambiar un alias:
 providers map opencode-go sonnet=minimax-m3 haiku=claude-haiku-5-5
 providers map opencode-go opus=glm-5.4
 ```
+
+La misma edición está en la TUI: `ccp setup` → **Mappings** → proveedor → alias
+abre un selector de modelos con filtro (`Ctrl+R` refresca); la última fila o la
+entrada manual acepta un ID libre (`Ctrl+A` actual, `Ctrl+D` integrado). Hay
+`Verificar mapeo` y `Restaurar defaults`.
 
 Verificar contra el catálogo remoto de modelos:
 

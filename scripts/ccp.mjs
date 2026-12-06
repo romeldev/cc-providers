@@ -38,7 +38,9 @@ TUI DE CONFIGURACIÓN (ccp setup)
   Es una vía de 0 tokens (Node puro, sin llamadas a un modelo) y requiere una
   terminal interactiva. En Providers, Enter abre las acciones del proveedor:
   configurar endpoint (URL), configurar token (entrada oculta), probar conexión
-  y eliminar credencial. Mappings es de solo lectura. Si no hay TTY, imprime las
+  y eliminar credencial. En Mappings, Enter sobre un alias abre un selector de
+  modelos con filtro (Ctrl+R refresca; última fila para ID manual), verifica
+  contra el listado remoto y restaura los defaults. Si no hay TTY, imprime las
   alternativas del CLI.
 
 QUÉ HACE ccp <provider-id>
@@ -46,12 +48,16 @@ QUÉ HACE ccp <provider-id>
   - Exporta ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN y los
     ANTHROPIC_DEFAULT_<ALIAS>_MODEL del mapeo efectivo.
   - Elimina ANTHROPIC_API_KEY del entorno hijo (enviaría x-api-key).
+  - Elimina ANTHROPIC_MODEL, ANTHROPIC_DEFAULT_MODEL y
+    ANTHROPIC_SMALL_FAST_MODEL heredados para que los alias resuelvan con el
+    mapeo del proveedor. Usa --model <alias|id> para fijar uno.
   - Ejecuta "claude" (o CCP_CLAUDE_BIN) con los argumentos restantes.
   - Nunca escribe el token en disco.
 
 VARIABLES
   CCP_CLAUDE_BIN  Binario de Claude Code a ejecutar (por defecto "claude").
   CCP_HOME        Directorio de configuración (por defecto ~/.claude/providers).
+  CCP_KEEP_MODEL  Conserva el ANTHROPIC_MODEL heredado (no recomendado).
   NO_COLOR        Desactiva colores (incluido el resaltado de la TUI).
 `);
 }
@@ -81,6 +87,13 @@ function fail(message, code = 1) {
 function buildChildEnv(provider, token, mapping) {
   const childEnv = { ...process.env };
   delete childEnv.ANTHROPIC_API_KEY;
+  // El modelo concreto heredado de una sesión padre gana sobre los alias y
+  // anula el mapeo del proveedor. Se elimina salvo CCP_KEEP_MODEL=1.
+  if (!process.env.CCP_KEEP_MODEL) {
+    delete childEnv.ANTHROPIC_MODEL;
+    delete childEnv.ANTHROPIC_DEFAULT_MODEL;
+    delete childEnv.ANTHROPIC_SMALL_FAST_MODEL;
+  }
   childEnv.ANTHROPIC_BASE_URL = providerBaseUrl(provider);
   childEnv.ANTHROPIC_AUTH_TOKEN = token.value;
   for (const [name, model] of Object.entries(mappingToEnv(mapping))) {
@@ -109,6 +122,16 @@ function printEnvironment(provider, token, mapping, args) {
   }
   if (process.env.ANTHROPIC_API_KEY) {
     console.log(colors.warn("  (ANTHROPIC_API_KEY se eliminará del entorno hijo)"));
+  }
+  if (
+    !process.env.CCP_KEEP_MODEL &&
+    (process.env.ANTHROPIC_MODEL || process.env.ANTHROPIC_DEFAULT_MODEL)
+  ) {
+    console.log(
+      colors.warn(
+        "  (ANTHROPIC_MODEL/ANTHROPIC_DEFAULT_MODEL heredados se eliminan para que los alias usen el mapeo)"
+      )
+    );
   }
   console.log("");
   console.log(colors.bold("Comando"));

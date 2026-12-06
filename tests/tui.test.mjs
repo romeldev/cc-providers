@@ -12,16 +12,25 @@ import {
   renderMain,
   renderProviders,
   renderMappings,
+  renderMappingAliases,
+  renderModelPicker,
+  filterModels,
+  windowSlice,
   renderProviderActions,
   renderTextInput,
   renderMessage,
   renderBusy,
   renderConfirmRemove,
   applyTextKey,
+  mappingAliasRows,
+  evaluateMapping,
+  saveMappingAlias,
+  resetMappings,
   saveProviderUrl,
   saveProviderToken,
   runSetupTui,
 } from "../scripts/lib/tui.mjs";
+import { effectiveMapping, loadUserMappings } from "../scripts/lib/config.mjs";
 import {
   getCredentialMeta,
   getCredentialToken,
@@ -145,10 +154,11 @@ test("renderMappings muestra alias=modelo por proveedor", () => {
   assert.ok(output.includes("haiku=model-haiku"));
   assert.ok(output.includes("fable=model-fable"));
   assert.ok(output.includes("Volver"));
-  assert.ok(output.includes("Mapeos de modelos · solo lectura"));
+  assert.ok(output.includes("Mapeos de modelos"));
 });
 
-test("renderMappings usa effectiveMapping si no recibe mapping", () => {
+test("renderMappings usa effectiveMapping si no recibe mapping", (t) => {
+  withStore(t);
   const output = renderMappings({
     providers: [{ id: "opencode-go", label: "OpenCode Go" }],
     selected: 0,
@@ -411,4 +421,274 @@ test("runSetupTui sin TTY imprime el fallback y resuelve", async () => {
   assert.match(text, /ccp setup/);
   assert.match(text, /config list/);
   assert.doesNotMatch(text, /\u001b\[\?1049h/, "no entra en el buffer alternativo");
+});
+
+test("saveMappingAlias guarda un override sin tocar otros alias", (t) => {
+  withStore(t);
+  const before = effectiveMapping("opencode-go");
+
+  const saved = saveMappingAlias("opencode-go", "sonnet", "deepseek-v4.1-flash", {
+    env: process.env,
+  });
+  assert.equal(saved.alias, "sonnet");
+  assert.equal(saved.model, "deepseek-v4.1-flash");
+  assert.equal(saved.origin, "usuario");
+
+  const after = effectiveMapping("opencode-go");
+  assert.equal(after.sonnet, "deepseek-v4.1-flash");
+  assert.equal(after.opus, before.opus);
+  assert.equal(after.haiku, before.haiku);
+  assert.equal(after.fable, before.fable);
+  assert.equal(loadUserMappings()["opencode-go"].sonnet, "deepseek-v4.1-flash");
+
+  const row = mappingAliasRows("opencode-go").find((entry) => entry.alias === "sonnet");
+  assert.deepEqual(row, {
+    alias: "sonnet",
+    model: "deepseek-v4.1-flash",
+    origin: "usuario",
+  });
+});
+
+test("resetMappings restaura el mapeo integrado de sonnet", (t) => {
+  withStore(t);
+  saveMappingAlias("opencode-go", "sonnet", "deepseek-v4.1-flash", { env: process.env });
+  assert.equal(effectiveMapping("opencode-go").sonnet, "deepseek-v4.1-flash");
+
+  assert.equal(resetMappings("opencode-go"), true);
+  assert.equal(effectiveMapping("opencode-go").sonnet, "minimax-m3");
+  assert.equal(loadUserMappings()["opencode-go"], undefined);
+
+  // Sin overrides, restaurar de nuevo no cambia nada.
+  assert.equal(resetMappings("opencode-go"), false);
+  assert.equal(effectiveMapping("opencode-go").sonnet, "minimax-m3");
+});
+
+test("evaluateMapping detecta faltantes y pasa cuando todos existen", () => {
+  const mapping = { opus: "a", sonnet: "b", haiku: "c", fable: "d" };
+
+  const ok = evaluateMapping(
+    [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }],
+    mapping
+  );
+  assert.equal(ok.ok, true);
+  assert.equal(ok.total, 4);
+  assert.equal(ok.checked, 4);
+  assert.deepEqual(ok.missing, []);
+
+  const bad = evaluateMapping(["a", "b"], mapping);
+  assert.equal(bad.ok, false);
+  assert.equal(bad.total, 2);
+  assert.deepEqual(bad.missing, [
+    { alias: "haiku", model: "c" },
+    { alias: "fable", model: "d" },
+  ]);
+});
+
+test("renderMappingAliases muestra alias, modelos, origen y acciones", (t) => {
+  withStore(t);
+  saveMappingAlias("opencode-go", "sonnet", "deepseek-v4.1-flash", { env: process.env });
+
+  const output = renderMappingAliases({
+    provider: { id: "opencode-go", label: "OpenCode Go" },
+    aliases: mappingAliasRows("opencode-go"),
+    selected: 0,
+    width: 80,
+  });
+
+  assert.ok(output.includes("Mapeo de OpenCode Go"));
+  for (const alias of ["opus", "sonnet", "haiku", "fable"]) {
+    assert.ok(output.includes(alias), `falta el alias ${alias}`);
+  }
+  assert.ok(output.includes("glm-5.4"));
+  assert.ok(output.includes("deepseek-v4.1-flash"));
+  assert.ok(output.includes("usuario"));
+  assert.ok(output.includes("integrado"));
+  assert.ok(output.includes("Verificar mapeo"));
+  assert.ok(output.includes("Restaurar defaults"));
+  assert.ok(output.includes("Volver"));
+});
+
+test("renderTextInput con defaultLabel Integrado y sufijo de origen", () => {
+  const output = renderTextInput({
+    title: "Modelo para sonnet",
+    value: "",
+    defaultValue: "minimax-m3",
+    currentValue: "deepseek-v4.1-flash",
+    defaultLabel: "Integrado",
+    currentSuffix: " (usuario)",
+    infoLines: ["Proveedor: OpenCode Go"],
+    hint: "Enter guardar · Ctrl+A actual · Ctrl+D integrado · Esc cancelar",
+    width: 70,
+    color: false,
+  });
+
+  assert.ok(output.includes("Integrado: minimax-m3"));
+  assert.ok(!output.includes("Por defecto:"));
+  assert.ok(output.includes("Actual: deepseek-v4.1-flash (usuario)"));
+  assert.ok(output.includes("Proveedor: OpenCode Go"));
+  assert.ok(output.includes("Ctrl+A actual"));
+  assert.ok(output.includes("Ctrl+D integrado"));
+});
+
+test("renderModelPicker muestra ids, filtro, contador, marcadores y footer", () => {
+  const models = [
+    { id: "glm-5.4", context: 200000, output: 8192, tools: true },
+    { id: "minimax-m3", context: 100000, output: 4096, tools: false },
+  ];
+  const output = renderModelPicker({
+    provider: { id: "opencode-go", label: "OpenCode Go" },
+    alias: "opus",
+    models,
+    filter: "",
+    selected: 0,
+    currentModel: "minimax-m3",
+    builtinModel: "glm-5.4",
+    width: 80,
+  });
+
+  assert.ok(output.includes("Modelos de OpenCode Go · opus"));
+  assert.ok(output.includes("glm-5.4"));
+  assert.ok(output.includes("minimax-m3"));
+  assert.ok(output.includes("Filtro: (todos)"));
+  assert.ok(output.includes("2 modelos"));
+  assert.ok(output.includes("«Escribir modelo manualmente…»"));
+  assert.ok(output.includes("Escribir filtra"));
+  assert.ok(output.includes("Ctrl+U limpiar"));
+  assert.ok(output.includes("Ctrl+R refrescar"));
+  assert.ok(output.includes("Esc"));
+  assert.ok(output.includes("MODELO"));
+  assert.ok(output.includes("CTX/OUT"));
+  assert.ok(output.includes("TOOLS"));
+  assert.ok(output.includes("200K/8K"));
+  assert.ok(output.includes("100K/4K"));
+
+  const glmLine = output.split("\n").find((line) => line.includes("glm-5.4"));
+  const minimaxLine = output.split("\n").find((line) => line.includes("minimax-m3"));
+  assert.ok(glmLine.includes("+"), "el modelo integrado lleva +");
+  assert.ok(minimaxLine.includes("*"), "el modelo actual lleva *");
+
+  const filtered = renderModelPicker({
+    provider: { id: "opencode-go", label: "OpenCode Go" },
+    alias: "opus",
+    models,
+    filter: "minimax",
+    selected: 0,
+    currentModel: "minimax-m3",
+    builtinModel: "glm-5.4",
+    width: 80,
+  });
+  assert.ok(filtered.includes("Filtro: minimax"));
+  assert.ok(filtered.includes("1 modelos"));
+  assert.ok(filtered.includes("minimax-m3"));
+  assert.ok(!filtered.includes("glm-5.4"));
+});
+
+test("renderModelPicker alinea columnas y trunca IDs largos solo al mostrar", () => {
+  const longId =
+    "proveedor/modelo-con-nombre-extraordinariamente-largo-1234567890";
+  const models = [
+    { id: "glm-5.4", context: 1000000, output: 384000, tools: true },
+    { id: longId, context: 1048576, output: 131072, tools: false },
+    { id: "kimi-k3", context: 256000, output: 128000, tools: null },
+  ];
+  const output = renderModelPicker({
+    provider: { id: "opencode-go", label: "OpenCode Go" },
+    alias: "opus",
+    models,
+    filter: "",
+    selected: 0,
+    currentModel: "glm-5.4",
+    builtinModel: "kimi-k3",
+    width: 80,
+  });
+
+  const lines = output.split("\n");
+  const header = lines.find((line) => line.includes("MODELO"));
+  const ctxIndex = header.indexOf("CTX/OUT");
+  const toolsIndex = header.indexOf("TOOLS");
+  assert.ok(ctxIndex > 0, "la cabecera tiene CTX/OUT");
+  assert.ok(toolsIndex > ctxIndex, "TOOLS va después de CTX/OUT");
+
+  const rows = lines.filter(
+    (line) =>
+      line.includes("glm-5.4") ||
+      line.includes("proveedor/modelo") ||
+      line.includes("kimi-k3")
+  );
+  assert.equal(rows.length, 3);
+  assert.equal(
+    new Set(rows.map((row) => row.length)).size,
+    1,
+    "todas las filas de modelos tienen el mismo ancho"
+  );
+
+  const expected = ["1M/384K", "1M/131K", "256K/128K"];
+  rows.forEach((row, i) => {
+    assert.equal(row.slice(ctxIndex, toolsIndex).trim(), expected[i]);
+  });
+
+  assert.ok(!output.includes(longId), "el ID largo se trunca solo al dibujar");
+  assert.ok(output.includes("…"));
+});
+
+test("filterModels filtra por id o nombre y devuelve [] sin coincidencias", () => {
+  const models = [
+    { id: "glm-5.4", name: "GLM 5.4" },
+    { id: "minimax-m3", name: "MiniMax M3" },
+    { id: "kimi-k3", name: "Kimi K3" },
+  ];
+  assert.deepEqual(
+    filterModels(models, "minimax").map((model) => model.id),
+    ["minimax-m3"]
+  );
+  assert.deepEqual(
+    filterModels(models, "GLM").map((model) => model.id),
+    ["glm-5.4"]
+  );
+  assert.deepEqual(
+    filterModels(models, "k3").map((model) => model.id),
+    ["kimi-k3"]
+  );
+  assert.deepEqual(filterModels(models, "zzz"), []);
+  assert.deepEqual(
+    filterModels(models, "").map((model) => model.id),
+    ["glm-5.4", "minimax-m3", "kimi-k3"]
+  );
+});
+
+test("windowSlice centra, desplaza y acota la ventana", () => {
+  const items = Array.from({ length: 20 }, (_, i) => i);
+  assert.deepEqual(windowSlice(items, 0, 12), {
+    start: 0,
+    end: 12,
+    items: items.slice(0, 12),
+  });
+
+  const middle = windowSlice(items, 10, 12);
+  assert.equal(middle.start, 4);
+  assert.equal(middle.end, 16);
+  assert.deepEqual(middle.items, items.slice(4, 16));
+
+  const end = windowSlice(items, 19, 12);
+  assert.equal(end.start, 8);
+  assert.equal(end.end, 20);
+  assert.deepEqual(end.items, items.slice(8, 20));
+
+  assert.deepEqual(windowSlice([1, 2, 3], 2, 12), {
+    start: 0,
+    end: 3,
+    items: [1, 2, 3],
+  });
+  assert.equal(windowSlice(items, 999, 12).start, 8);
+});
+
+test("guardar una selección del picker actualiza effectiveMapping", (t) => {
+  withStore(t);
+  const selected = { id: "deepseek-v4.1-flash" };
+  saveMappingAlias("opencode-go", "sonnet", selected.id, { env: process.env });
+
+  assert.equal(effectiveMapping("opencode-go").sonnet, selected.id);
+  const row = mappingAliasRows("opencode-go").find((entry) => entry.alias === "sonnet");
+  assert.equal(row.origin, "usuario");
+  assert.equal(row.model, selected.id);
 });

@@ -555,3 +555,31 @@ test("use usa el key-helper seguro y nunca escribe el token en el perfil", (t) =
   });
   assert.equal(helperOut.trim(), token);
 });
+
+test("ccp elimina ANTHROPIC_MODEL heredado para que resuelvan los alias", { skip: process.platform === "win32" }, (t) => {
+  const home = makeHome(t);
+  const fakeBin = path.join(home, "fake-claude.mjs");
+  fs.writeFileSync(
+    fakeBin,
+    '#!/usr/bin/env node\nprocess.stdout.write(process.env.ANTHROPIC_MODEL || "(unset)");\n',
+    { mode: 0o755 }
+  );
+
+  const baseEnv = childEnv(home, {
+    OPENCODE_GO_API_KEY: "dummy-key",
+    ANTHROPIC_MODEL: "inherited-model",
+    CCP_CLAUDE_BIN: fakeBin,
+  });
+
+  const output = execFileSync(process.execPath, [CCP_SCRIPT, "opencode-go"], {
+    env: baseEnv,
+    encoding: "utf8",
+  });
+  assert.equal(output.trim(), "(unset)");
+
+  const kept = execFileSync(process.execPath, [CCP_SCRIPT, "opencode-go"], {
+    env: { ...baseEnv, CCP_KEEP_MODEL: "1" },
+    encoding: "utf8",
+  });
+  assert.equal(kept.trim(), "inherited-model");
+});

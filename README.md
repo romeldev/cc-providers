@@ -6,7 +6,7 @@ selección, autenticación por referencia, credenciales seguras y mapeo de model
 Claude a modelos del proveedor. Integraciones: **OpenCode Go**, **OpenCode
 Console** y **OmniRoute**.
 
-> Estado: **implementado**. Tests: 59/59. Smoke tests reales contra OpenCode Go
+> Estado: **implementado**. Tests: 70/70. Smoke tests reales contra OpenCode Go
 > y OmniRoute verificados el 2026-12-05; credenciales seguras verificadas con
 > Keychain real (smoke sin variables de entorno). Guía de uso:
 > [`docs/USAGE.md`](docs/USAGE.md). La investigación original se conserva como
@@ -39,8 +39,12 @@ defecto del proyecto y el actual (`por defecto` / `personalizada`), se valida y
 normaliza, y el token se
 guarda en el backend del sistema (macOS Keychain, libsecret o DPAPI; `file` 0600
 sin cifrar como último recurso) sin mostrarse nunca en pantalla. Tras guardar o
-borrar, la lista actualiza sus marcas `✓ / parcial / env / ○`. **Mappings** sigue
-siendo de **solo lectura**. La TUI requiere una terminal interactiva: sin TTY
+borrar, la lista actualiza sus marcas `✓ / parcial / env / ○`. **Mappings** es
+editable: elige proveedor y alias para abrir un selector de modelos con filtro
+(`↑/↓`, Enter, `Ctrl+R` refresca; la última fila permite escribir un ID manual),
+guarda en `~/.claude/providers/mappings.json`, verifica contra el listado remoto
+y restaura los defaults integrados. La TUI requiere una terminal interactiva:
+sin TTY
 imprime las alternativas del CLI. `ccp` **sin argumentos muestra la ayuda**, no
 la TUI. Si mueves el repo, vuelve a ejecutar `npm link` desde la nueva ruta.
 
